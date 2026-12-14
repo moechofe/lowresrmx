@@ -34,6 +34,10 @@
 
     Syntax highlight extension for Visual Studio Code.
 
+- 📂 `plugin.zed`
+
+    Zed extension: tree-sitter grammar, highlighting, outline and indentation.
+
 - 📂 `project.cmake`
 
     CMake project to build the desktop app.

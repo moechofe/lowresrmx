@@ -2,6 +2,9 @@
 
 - Flutter: The editor drawer shows the token count and ROM size.
 - Flutter: Fix `=TIMER`.
+- Fix the buzz sound with a decaying sine.
+- Fix a fast decay to a sustain of 0 that could leave a voice at a negative volume.
+- Zed extension with a tree-sitter grammar: highlighting, outline, brackets and indentation.
 
 ### 1.0_84
 

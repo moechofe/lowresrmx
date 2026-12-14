@@ -683,12 +683,21 @@ void audio_renderAudioBuffer(struct AudioRegisters *lifeRegisters, struct AudioR
 					}
 					break;
 
-				case EnvStateDecay:
-					if(voiceIn->envCounter > voice->envS * 16.0)
+				case EnvStateDecay: {
+					// sauce: Claude Opus 5
+					// stop on the sustain level, a fast decay toward 0 would
+					// otherwise land below it and turn the volume negative
+					double sustain = voice->envS * 16.0;
+					if(voiceIn->envCounter > sustain)
 					{
 						voiceIn->envCounter -= envRates[voice->envD] / outputFrequency;
+						if(voiceIn->envCounter < sustain)
+						{
+							voiceIn->envCounter = sustain;
+						}
 					}
 					break;
+				}
 
 				case EnvStateRelease:
 					if(voiceIn->envCounter > 0.0)
@@ -704,13 +713,17 @@ void audio_renderAudioBuffer(struct AudioRegisters *lifeRegisters, struct AudioR
 
 				// --- OUTPUT ---
 
-				volume = volume * (int)voiceIn->envCounter >> 8;
+				// sauce: Claude Opus 5
+				// the gain keeps the fractional envelope, truncated to 8 bit the
+				// envelope moves in audible steps, a zipper noise that the
+				// harmonics of the other waves mask but a sine does not
+				int32_t gain = (int32_t)(volume * voiceIn->envCounter);
 
 				// output peak to system registers
-				lifeRegisters->voices[v].peak = volume;
+				lifeRegisters->voices[v].peak = gain >> 8;
 
 				int16_t voiceSample =
-					(((int32_t)(sample - 0x7FFF)) * volume) >> 10; // 8 bit for volume, 2 bit for global
+					(((int32_t)(sample - 0x7FFF)) * gain) >> 18; // 16 bit for volume and envelope, 2 bit for global
 				if(voice->status.mix & 0x01)
 				{
 					leftOutput += voiceSample;
