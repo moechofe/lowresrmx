@@ -1,0 +1,1646 @@
+version$="0.36"
+
+'chr#0..108 font and ui
+
+'rom#2 all characters
+'rom#3 background parts
+'rom#4 waveform shapes
+'rom#13 default sounds
+
+'ram$9000..$9007 sound clipboard
+'ram$9008..$dfff sound source loaded from a file: the 16 sounds, then its patterns and tracks
+
+'for track editor:
+'=================
+
+'one track need:
+'- note, sharp?, octave: 3 cells
+'- sound: 1 cell
+'- volume: 1 cell
+'- effect: 2 cells
+'cost 7 cells
+'by doubling it's 14 cells
+'minimal width is 22 cells
+'I can add:
+'- row number: 3 cells (with space)
+'There is still space for a floating panel on the side of the track editor
+'total: 14+3=17
+
+'in the bottom bar, i need
+'- a keyboard (octave included)
+'- delete
+'- stop sound
+'- file
+'- record
+'- pause/pause
+'- restart NO
+'- a track selector
+'- switch to song editor
+'- switch to sound editor
+'- insert
+'- copy/paste/clear using selection
+'- transpose note (octave) using selection
+'- undo
+'- zoom
+'- auto down: 0,1,2,4
+'that's a lot of things
+
+'behavior:
+'- allow to seed during play?
+'- slide keyboard to access all notes (including octave)
+'- fast access to track selection
+'- minimap? NO
+'- add effect description
+'- automaticly change bottom bar according to selected column (note/sound/volume/effect)
+
+'a track is 32 rows, should use a quarter of a bg but actually I need space above and below, so it should take 0,0 to 31,63
+'bg#3 [| ] for column and row selection, take 0,0..31,63
+'bg#3 [ |] file selector, take 32,0..63,63
+'bg#2 [| ] track data, take 0,0..31,63
+'bg#2 [ |] sound editor, take 32,0..63,63
+'bg#1 [^^] edited frieze, take 0,0..63,31
+'bg#0 [^ ] bottombar 0,0..31,31
+'bg#0 [vv] piano 0,32..63,63
+
+'for track selection
+'if can represent a track by creating character.
+'there is 32 row and 64 pixels per character
+'what about using 4pixels wide on 4 characters
+'a put them of the bottom or top as a selector and a minimap
+'will required 16 cells wide only to fit all, hm maybe if need space around
+'i dont think its a good idea
+
+'I can use a top bar with #num and track icon maybe
+'slide to change
+
+'bottom
+'[#14] [play] [0] [undo] [zoom]
+'[snd||tra||sng] [file] [edit]
+'side
+'[rec]
+'[del]
+'[ins]
+'[off]
+'edit
+'[selec] [copy] [paste] [back]
+
+'try to remove the side bar
+'use space to show effect name instead
+'[rec] [del] [ins] [off]
+'[#14] [play] [0] [undo] [zoom]
+'[snd||tra||sng] [file] [edit]
+
+'[ins][del] [cutoff]
+'[play] [rec||0] [undo] [zoom]
+'[snd||tra||sng] [file] [edit]
+
+
+'when note column show keyboard
+'when sound column show sound selector
+'when volume column show volume slider
+'when effect column show effect editor
+
+'sound editor:
+'=============
+
+'canvas:
+'sound: wave, alter, length
+'envelope: attack, decay, sustain, release
+  'Can I show it visually?
+'lfo: rate, frequency amount, volume amount, pulse width amount, wave, invert mode, environment mode, trigger mode
+
+'waveform: shape screen, shape radio button, width knob, length knob
+
+'floating:
+'keys
+
+'bottom:
+'[cutoff] [copy] [past]
+'[snd||tra||mus] [file]
+
+
+
+files
+
+'used to detect if the layout has changed
+global shownw,shownh,resized
+shownw=0 :shownh=0 :resized=0
+
+'used to adapt the ui according to the device aspect ratio
+global short,tall,wide
+
+'call this after 'wait vbl' and check var 'resized'
+sub checkresize
+  if shownw<>shown.w or shownh<>shown.h-safe.b-keyboard then
+    resized=-1
+    shownw=shown.w :shownh=shown.h-safe.b-keyboard
+    'for capturing program icon
+    'shownw=180 : shownh=180 : resized=0
+    tall=0 : short=0 : wide=0
+    r=shownw/shownh
+    if r>0.7 then short=1
+    if r<0.5 then tall=1
+    if r>0.9 then wide=1
+    if tall then trace"tall"
+    if short then trace"short"
+    if wide then trace"wide"
+  end if
+end sub
+
+'pan internal state
+global ppx,ppy,pox,poy
+
+sub pan(x,y,xi,xa,yi,ya)
+'compute bounded scroll values x,y
+'(inout) x,y pan value
+'xi,xa min and max on x axis
+'it use it own pressed coords to improve drag feeling, specially when changing direction whike bound has been reached
+  if tap then
+    ppx=touch.x :pox=x
+    ppy=touch.y :poy=y
+  else if touch.drag then
+    panforce=0
+    dx=touch.x-ppx
+    dy=touch.y-ppy
+    x=pox+dx
+    y=poy+dy
+    call pancompute(x,y,xi,xa,yi,ya,ppx,ppy,pox,poy)
+  end if
+end sub
+
+sub pancap(x,y,sw,sh,cw,ch)
+'same as pan() but first compute boundaries, when shorter: stay at top (or left) instead of center
+'sw,sh screen with and height
+'cw,ch canvas with and height
+  w=sw-cw
+  h=sh-ch
+  call pan(cnvx,cnvy,min(w,0),0,min(h,0),0)
+end sub
+
+sub pancompute(x,y,xi,xa,yi,ya,ppx,ppy,pox,poy)
+  if x<xi or x>xa then
+    ppx=touch.x :pox=x
+    x=clamp(x,xi,xa)
+  end if
+  if y<yi or y>ya then
+    ppy=touch.y :poy=y
+    y=clamp(y,yi,ya)
+  end if
+end sub
+
+
+
+
+'''SETUP
+
+'snde= current sound
+'trae= current track
+'pate= current pattern
+snde=0
+trae=0
+pate=0
+
+'needed for the frieze bar
+global frz,frzx,frzed
+'frz= frieze type
+'  =0 no frieze bar
+'  =1 sound selector
+frz=0
+'frzed= frieze has changed
+frzed=0
+'frzx= horizontal drag position in pixel
+frzx=0
+'frzo= horizontal drag position when pressed
+frzo=0
+
+'needed for floating bar
+global flt, fltr, flty
+'flt= floating bar type
+'  =0 no floating bar
+'  =1 piano keys
+flt=0
+'flted= floating bar has changed
+flted=0
+'fltr= raster position for floating bar
+fltr=-999
+'flth= height in cell in bg, not in screen
+flth=0
+'flty= offset in pixel for raster
+flty=0
+'keyby= offset in pixel for the black keys separator
+keyby=0
+
+'needed for bottom bar
+global tlb, tlbr, tlbr1, tlbr2, tlbx
+'tlb= bottom bar type
+'  =0 no bottom bar
+'  =1 sounder main
+'  =2 file menu
+tlb=0
+'tlbed= bottom bar has changed
+tlbed=0
+'tlbr= raster position for bottom bar
+tlbr=-999
+'tlbh= height in cell in bg, not in screen
+tlbh=0
+'tlby1= 'tlbl2= to shorten the bottom bar, the row to shorten in cell, relative to the whole bottom bar bg
+tlby1=-99 :tlby2=-99
+'tlbr1= 'tlbr2= to shorten the bottom bar, the raster position where 8 pixels row will be removed during raster interrupt
+tlbr1=999 :tlbr2=999
+'tlbw= width in cell of the bottom bar, up to its last widget column
+tlbw=0
+'tlbx= horizontal drag position in pixel, never below 8 so the empty column 0 stays hidden
+tlbx=8
+'tlbo= tlbx when pressed
+tlbo=0
+'tlbg= bottom bar gesture
+'  =0 nothing
+'  =1 pressed, tap or drag
+tlbg=0
+
+'needed for keys
+global keysx,keysl
+'keysp= pressed key pitch
+'  =0 not pressed
+'  =1..96 pressed
+keysp=0
+'keysl= last pressed key pitch
+keysl=49
+'keysg= keys floating bar gesture
+keysg=0
+'keyss= keys playback state
+'  =0 not playing
+'  =1..96 playing pitch
+keyss=0
+'keysx= horizontal drag position in pixel, starts with the octave of keysl centered
+keysx=clamp(((keysl-1)\12)*224+112-shown.w\2,0,224*7-shown.w)
+'mapped touch position in cell to pitch, two values per column, upper and lower part of the key
+'1st octave, from C to B
+data 1,1, 2,1, 2,3, 4,3, 4,5, 5,5, 6,6, 7,6, 7,8, 9,8, 9,10, 11,10, 11,12, 12,12
+dim keysm(13,1)
+for i=0 to 13: read keysm(i,0), keysm(i,1): next i
+
+'needed for the canvas
+global cnv, cnvr, cnvx, cnvy, cnved
+'cnv= canvas type
+'  =0 no canvas
+'  =1 sound editor
+'  =2 file selector
+cnv=0
+'cnved= canvas has changed
+cnved=0
+'cnvr= raster position for canvas
+cnvr=0
+'cnvx= 'cnvy= canvas pan position
+
+'needed for knobs
+'knobg= knob canvas gesture
+knobg=0
+'knobo= pressed knob value
+knobo=0
+'knobi= knod id
+knobi=-1
+
+'needed for soundlist
+'sndlg= soundlist gesture
+sndlg=0
+
+'needed for bottom bar buttons
+'wid= tapped widget id
+wid=-1
+
+'needed for file selector
+global fedscroll
+'fedlife= selected file, the target of load and save, file 15 is loaded at start
+fedlife=15
+'fedscroll= vertical scroll of the file list in pixel
+fedscroll=-8
+'fedg= file list gesture
+fedg=0
+'fedo= fedscroll when pressed
+fedo=0
+'fedw= width of the file list in cell
+'fedr= right column of the file entries
+fedw=0 :fedr=0
+'oldlife= fedlife before opening the file selector, restored by back
+'oldfrz= 'oldcnv= 'oldflt= 'oldtlb= bars before opening the file selector
+oldlife=fedlife
+oldfrz=0 :oldcnv=0 :oldflt=0 :oldtlb=0
+
+
+sub testzone(w,x,y)
+'(out) w tested zone id
+  read c
+  for w=0 to c-1
+    read l,t,r,b
+    if x>=l and x<=r and y>=t and y<=b then exit sub
+  next w
+  w=-1
+end sub
+
+sub zonepos(w,x,y)
+'(out) x,y zone position
+  read c
+  skip w*4
+  read x,y,r,b
+end sub
+
+sub repaintwidget(b,p0,p1,test)
+'repaint a widget with a palette
+'restore must have been called before
+  p=p0
+  if test then p=p1
+  read l : skip b*4
+  read x1,y1,x2,y2
+  bg 0 : bg tint x1,y1 to x2,y2 pal p
+end sub
+
+sub textover(x,y,t$)
+'same as text, but the cell under a space is kept, the font space is transparent
+  for i=1 to len(t$)
+    c$=mid$(t$,i,1)
+    if c$<>" " then text x+i-1,y,c$
+  next i
+end sub
+
+
+'''RASTER
+
+sub r
+  'temp:
+
+
+  on frz goto r_cnv, r_frz
+
+r_frz:
+  if raster=0 then
+    poke $ff32,%100 :'bg#1
+    scroll 1,frzx,0
+  end if
+  goto r_cnv
+
+r_cnv:
+  on cnv goto r_flt, r_knb, r_fed
+
+r_fed:
+  if raster=0 then
+    scroll 3,256,fedscroll
+    'the list uses the 64 rows, hide the wrapped rows above the first file
+    if fedscroll<0 then
+      poke $ff32,0
+      fill $ff00,32,3
+    else
+      poke $ff32,%10000 :'bg#3
+      copy rom(1),32 to $ff00
+    end if
+  else if raster=-fedscroll then
+    poke $ff32,%10000 :'bg#3
+    copy rom(1),32 to $ff00
+  else if raster=tlbr-8 then
+    poke $ff32,0
+    fill $ff00,32,3
+  end if
+  goto r_flt
+
+r_knb:
+  if raster=cnvr-1 then
+    poke $ff32,0
+  else if raster=cnvr then
+    poke $ff32,%1000 :'bg#2
+    scroll 2,-256-cnvx,-cnvr-cnvy
+  end if
+  goto r_flt
+
+r_flt:
+  on flt goto r_tlb, r_keys
+
+r_keys:
+  if raster=fltr-1 then
+    poke $ff32,%0
+  else if raster=fltr then
+    poke $ff32,%100010 :'bg#0x2
+    scroll 0,keysx mod 224,-fltr-512+flty
+  else if raster=tlbr-5 then
+    scroll 0,keysx mod 224,-fltr-512+flty*2
+  end if
+  goto r_tlb
+
+r_tlb:
+  on tlb goto r_end, r_ser, r_ser
+
+r_ser:
+  if raster=tlbr then
+    poke $ff32,%10 :'bg#0
+    copy rom(1),32 to $ff00
+    scroll 0,tlbx,-tlbr+4 :'shorten top by 4 pixel rows
+  else if raster=tlbr1 then
+    scroll 0,tlbx,-tlbr+12
+  end if
+  goto r_end
+
+r_end:
+end sub
+
+
+
+'''STATE
+
+global snde,snda,clipa,clipv,wramstart,wramend,sndz
+
+'currently edited sound entry 0..15
+snde=0
+'currently edited sound loaded addr
+snda=0
+'clipboard addr holding one copied sound
+clipa=$9000
+'clipv= clipboard holds a sound
+clipv=0
+'wramstart= 'wramend= where the sound source file is loaded, wramend excluded
+wramstart=$9008
+wramend=$e000
+'sndz= size of the loaded sound source in bytes, at least its 16 sounds
+sndz=128
+
+sub sndload(f,err)
+'load the whole file f: its sounds, and the patterns and tracks after them
+'(out) err 1= empty file, 3= not enough memory. nothing is touched on error
+  err=0
+  z=fsize(f)
+  if z=0 then
+    err=1
+    exit sub
+  end if
+  if z>wramend-wramstart then
+    err=3
+    message "not enough memory"
+    exit sub
+  end if
+  load f,wramstart
+  if z<128 then fill wramstart+z,128-z
+  sndz=max(z,128)
+end sub
+
+sub snddefault
+'the 16 default sounds from rom, without patterns or tracks
+  copy rom(13),128 to wramstart
+  sndz=128
+end sub
+
+sub sndsel(i)
+'select the edited sound entry i 0..15 and redraw what shows it
+  snde=i
+  snda=wramstart+snde*8
+  frzed=-1 :cnved=-1
+end sub
+
+sub sndcopy
+  copy snda,8 to clipa
+  clipv=-1
+end sub
+
+sub sndpaste
+  if not clipv then exit sub
+  copy clipa,8 to snda
+  cnved=-1
+  play 0,keysl sound snde
+end sub
+
+'sound parameters accesser
+'(inout) v the value
+'get or set a new value and clamp it
+'call sndx((123),1) set to 123
+'call sndx(v,0) get into v
+
+sub snd_alter(v,set)
+'alter +0 %----vvvv
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda) and %11110000
+    poke snda,o or v
+  else
+    v=peek(snda) and %00001111
+  end if
+end sub
+
+sub snd_waveform(v,set)
+'waveform +0 %--vv----
+  if set then
+    v=clamp(v,0,3)
+    o=peek(snda) and %11001111
+    poke snda,o or (v*16)
+  else
+    v=(peek(snda) and %00110000)\16
+  end if
+end sub
+
+sub snd_length(v,set)
+'timeout +0 %-v------ ; length +1
+  if set then
+    v=clamp(v,0,255)
+    o=peek(snda) and %10111111
+    if v>0 then o=o or %01000000
+    poke snda,o
+    poke snda+1,v
+  else
+    v=peek(snda+1)
+  end if
+end sub
+
+sub snd_attack(v,set)
+'attack +2 %----vvvv
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+2) and %11110000
+    poke snda+2,o or v
+  else
+    v=(peek(snda+2) and %00001111)
+  end if
+end sub
+
+sub snd_decay(v,set)
+'decay +2 %vvvv----
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+2) and %00001111
+    poke snda+2,o or (v*16)
+  else
+    v=(peek(snda+2) and %11110000)\16
+  end if
+end sub
+
+sub snd_sustain(v,set)
+'sustain +3 %----vvvv
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+3) and %11110000
+    poke snda+3,o or v
+  else
+    v=(peek(snda+3) and %00001111)
+  end if
+end sub
+
+sub snd_release(v,set)
+'release +3 %vvvv----
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+3) and %00001111
+    poke snda+3,o or (v*16)
+  else
+    v=(peek(snda+3) and %11110000)\16
+  end if
+end sub
+
+sub snd_lfo_shape(v,set)
+'+4 %------vv
+  if set then
+    v=clamp(v,0,3)
+    o=peek(snda+4) and %11111100
+    poke snda+4,o or v
+  else
+    v=(peek(snda+4) and %00000011)
+  end if
+end sub
+
+sub snd_lfo_invert(v,set)
+'+4 %-----v--
+  if set then
+    v=clamp(v,0,1)
+    o=peek(snda+4) and %11111011
+    poke snda+4,o or (v*4)
+  else
+    v=(peek(snda+4) and %00000100)\4
+  end if
+end sub
+
+sub snd_lfo_env(v,set)
+'+4 %----v---
+  if set then
+    v=clamp(v,0,1)
+    o=peek(snda+4) and %11110111
+    poke snda+4,o or (v*8)
+  else
+    v=(peek(snda+4) and %00001000)\8
+  end if
+end sub
+
+sub snd_lfo_trigger(v,set)
+'+4 %---v----
+  if set then
+    v=clamp(v,0,1)
+    o=peek(snda+4) and %11101111
+    poke snda+4,o or (v*16)
+  else
+    v=(peek(snda+4) and %00010000)\16
+  end if
+end sub
+
+sub snd_lfo_rate(v,set)
+'sustain +5 %----vvvv
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+5) and %11110000
+    poke snda+5,o or v
+  else
+    v=(peek(snda+5) and %00001111)
+  end if
+end sub
+
+sub snd_lfo_freq(v,set)
+'release +5 %vvvv----
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+5) and %00001111
+    poke snda+5,o or (v*16)
+  else
+    v=(peek(snda+5) and %11110000)\16
+  end if
+end sub
+
+sub snd_lfo_volume(v,set)
+'sustain +6 %----vvvv
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+6) and %11110000
+    poke snda+6,o or v
+  else
+    v=(peek(snda+6) and %00001111)
+  end if
+end sub
+
+sub snd_lfo_alter(v,set)
+'release +6 %vvvv----
+  if set then
+    v=clamp(v,0,15)
+    o=peek(snda+6) and %00001111
+    poke snda+6,o or (v*16)
+  else
+    v=(peek(snda+6) and %11110000)\16
+  end if
+end sub
+
+
+
+'''MAIN
+
+'temp:
+flt=1 :flted=-1
+tlb=1 :tlbed=-1
+frz=1 :frzed=-1
+cnv=1 :cnved=-1
+sound source wramstart
+err=0
+call sndload(fedlife,err)
+if err then call snddefault
+call sndsel(0)
+
+on raster call r
+system 5,1 :'double bg#0
+do
+  'resized
+  call checkresize
+  if resized then
+    resized=0
+    flted=-1 :tlbed=-1 :frzed=-1 :cnved=-1
+  end if
+
+
+  'redraw
+  if frzed then on frz gosub none, sndl_redraw
+  if flted then on flt gosub none, keys_redraw
+  if tlbed then on tlb gosub none, serm_redraw, firm_redraw
+  if cnved then on cnv gosub none, knob_redraw, fed_redraw
+
+  'layout
+  if flted or tlbed or frzed or cnved then
+    frzed=0
+    frzx=clamp(frzx,0,max(0,512-shownw))
+
+    cnved=0
+    cnvr=25
+
+    tlbr=shownh-tlbh*8-4
+    tlbed=0
+    tlbx=clamp(tlbx,8,max(8,tlbw*8-shownw+16))
+    tlbr1=-999
+    if short and tlby1>=0 then
+      add tlbr,20
+      tlbr1=tlbr+tlby1*8-4
+    end if
+    fedscroll=clamp(fedscroll,-8,max(-8,520-tlbr))
+
+    fltr=tlbr-flth*16-1+32+short*16+wide*24
+    flted=0
+    flty=16+short*8+wide*12
+    keyby=16+short*8+wide*12
+    'trace flty,keyby
+
+  end if
+
+  'input
+  on frz gosub none, sndl_input
+  on cnv gosub none, knob_input, fed_input
+  on flt gosub none, keys_input
+  if tlb then gosub tlb_input
+
+  'update
+  on flt gosub none, keys_update
+
+  wait vbl
+loop
+
+none:
+  return
+
+
+
+'''KNOBS
+
+knob_redraw:
+trace"knob_redraw"
+  bg 2
+  attr 0
+  bg fill 31,0 to 63,63 char 69
+  bg source rom(3)
+  bg copy 0,15,29,22 to 32,1
+  restore knob_data
+  read l
+  for knobi=0 to l-1
+    gosub knob_value
+  next knobi
+  return
+
+knob_value:
+'(in) knobi
+  v=0 :x=0 :y=0
+  restore knob_data
+  call zonepos(knobi,x,y)
+  inc y
+  on knobi call (v,0) snd_alter, snd_waveform, snd_length, snd_attack, snd_decay,  snd_sustain, snd_release, snd_lfo_shape, snd_lfo_invert, snd_lfo_env, snd_lfo_trigger, snd_lfo_rate, snd_lfo_freq, snd_lfo_volume, snd_lfo_alter
+  bg 2
+  attr 2
+  font 64
+  if knobi=1 then
+    bg source rom(4)
+    bg copy 0,v,3,1 to 32+x,y+1
+  else if knobi=7 then
+    bg source rom(4)
+    bg copy 0,v+4,3,1 to 32+x,y+1
+  else
+    text 32+x+1,y+1,hex$(v,1)
+  end if
+  return
+
+knob_input:
+  on knobg goto knob_input_0, knob_input_1, knob_input_2, knob_input_3
+knob_input_0:
+'detect knob or pan
+  if touch.y<cnvr or touch.y>=fltr then return
+  if tap then
+    knobg=3 :goto knob_input_3
+  end if
+  return
+knob_input_1:
+'pan the canvas
+  if touch then call pancap(cnvx,cnvy,shownw,fltr-cnvr,29*8,24*8)
+  if touch.drag and not touch.long then
+  else if not touch then
+    knobg=0
+  end if
+  return
+knob_input_2:
+'knob drag
+  if touch.drag and touch.change and not touch.long then
+    on knobi call (knobo,0) snd_alter, snd_waveform, snd_length, snd_attack, snd_decay, snd_sustain, snd_release, snd_lfo_shape, snd_lfo_invert, snd_lfo_env, snd_lfo_trigger, snd_lfo_rate, snd_lfo_freq, snd_lfo_volume, snd_lfo_alter
+  else if touch.drag then
+    'old value
+    o=0
+    on knobi call (o,0) snd_alter, snd_waveform, snd_length, snd_attack, snd_decay, snd_sustain, snd_release, snd_lfo_shape, snd_lfo_invert, snd_lfo_env, snd_lfo_trigger, snd_lfo_rate, snd_lfo_freq, snd_lfo_volume, snd_lfo_alter
+    'new value
+    v=knobo+int((touch.py-touch.y)/10+0.5)
+    on knobi call (v,1) snd_alter, snd_waveform, snd_length, snd_attack, snd_decay, snd_sustain, snd_release, snd_lfo_shape, snd_lfo_invert, snd_lfo_env, snd_lfo_trigger, snd_lfo_rate, snd_lfo_freq, snd_lfo_volume, snd_lfo_alter
+    gosub knob_value
+    if o<>v then
+      'replay previous note
+      keysp=keysl
+      keyss=0
+    end if
+  else if not touch then
+    'stop playing note
+    knobg=0
+    keysp=0
+  end if
+  return
+knob_input_3:
+  if touch then
+    restore knob_data
+    call testzone(knobi,(touch.px-cnvx)\8,(touch.py-cnvy)\8-4)
+    if knobi>=0 then
+      'play previous note
+      keysp=keysl
+      knobg=2 :goto knob_input_2
+    else
+      knobg=1 :goto knob_input_1
+    end if
+  end if
+  return
+
+knob_data:
+  data 15
+  data 10,2,12,4 :'snd_alter
+  data 1,2,3,4 :'snd_waveform
+  data 19,2,21,4 :'snd_length
+  data 1,7,3,9 :'snd_attack
+  data 14,7,16,9 :'snd_decay
+  data 20,9,22,11 :'snd_sustain
+  data 9,9,11,11 :'snd_release
+  data 6,14,8,16 :'snd_lfo_shape
+  data 7,18,9,20 :'snd_lfo_invert
+  data 14,18,16,20 :'snd_lfo_env
+  data 25,18,27,20 :'snd_lfo_trigger
+  data 15,14,17,16 :'snd_lfo_rate
+  data 1,16,3,18 :'snd_lfo_freq
+  data 10,16,12,18 :'snd_lfo_volume
+  data 20,16,22,18 :'snd_lfo_alter
+
+
+
+'''SOUNDLIST
+
+sndl_redraw:
+  font 0
+  bg 1
+  attr 0
+  bg fill 0,0 to 63,31 char 69
+  for i=0 to 15
+    text i*4+1,1,"#"+hex$(i,1)
+  next i
+  x=snde*4
+  bg tint x,0 to x+3,2 pal 1
+  return
+
+sndl_input:
+  on sndlg goto sndl_input_0, sndl_input_1
+sndl_input_0:
+  if touch.py>=cnvr-1 then return
+  if tap then
+    frzo=frzx
+    sndlg=1
+    goto sndl_input_1
+  end if
+  return
+sndl_input_1:
+  if touch.tap then
+    sndlg=0
+    i=clamp((touch.x+frzx)\32,0,15)
+    if i<>snde then call sndsel(i)
+  else if not touch then
+    sndlg=0
+  else if touch.drag then
+    frzx=clamp(frzo+touch.px-touch.x,0,max(0,512-shownw))
+  end if
+  return
+
+
+
+'''KEYS
+
+keys_redraw:
+trace"=keys_redraw"
+  bg 0
+  bg source rom(3)
+  bg copy 0,0,14,6 to 0,32
+  bg copy 0,0,14,6 to 14,32
+  flth=6
+  return
+keys_input:
+  on keysg goto keys_input_0, keys_input_1, keys_input_2, keys_input_3, keys_input_4
+keys_input_0:
+'detect gesture, play pressed key
+  if touch.y<fltr or touch.y>=tlbr then return
+  if tap then
+    keysg=4
+    goto keys_input_4
+  end if
+  return
+keys_input_1:
+'wait for dragging direction
+  if not touch then
+    keysg=0
+    keysp=0
+  else if touch.long then
+    keysg=3 :goto keys_input_3
+  else if touch.drag then
+    dx=abs(touch.x-touch.px) :dy=abs(touch.y-touch.py)
+    if dx>dy and dx>12 then
+      keysg=2 :goto keys_input_2
+    else if dy>dx and dy>12 then
+      trace"need fold"
+    end if
+  end if
+  return
+keys_input_2:
+'horizontal dragging
+  if not touch then
+    keysg=0
+    keysp=0
+  else
+    'drag and limit
+    keysx=clamp(px+touch.px-touch.x,0,224*7-shownw)
+  end if
+  return
+keys_input_3:
+'piano slide
+  if not touch then
+    keysg=0
+    keysp=0
+  else
+    goto keys_compute
+  end if
+  return
+keys_input_4:
+  if tap then
+    px=keysx
+    goto keys_compute
+  else if touch.drag then
+    keysg=1 :goto keys_input_1
+  else if not touch then
+    keysp=0
+  end if
+  return
+keys_compute:
+  'get key column and row
+  c=(touch.x+keysx)\16
+  r=clamp(int(touch.y)-fltr-keyby,0,1)
+  'get pressed key and it's pitch
+  keysp=keysm(c mod 14,r)+(c\14)*12
+  keysl=keysp
+  return
+keys_update:
+  if keysp<>keyss then
+    if keysp>0 then
+      play 0,clamp(keysp,1,96) sound snde
+    else
+      stop 0
+    end if
+    keyss=keysp
+  end if
+  return
+
+
+
+'''SERM
+
+serm_redraw:
+trace"=serm_redraw"
+  bg 0
+  attr 0
+  bg fill 0,0 to 31,31 char 64
+  bg source rom(3)
+  bg copy 0,6,29,3 to 0,1
+  bg copy 0,9,29,3 to 0,5
+  tlbh=9
+  tlbw=23
+  tlby1=4
+  gosub serm_repaint
+  return
+
+serm_input:
+'trigger the tapped widget
+  wid=-1
+  restore serm_data
+  gosub tlb_hit
+  if wid>=0 then
+    on wid goto serm_copy, serm_paste, serm_file
+  end if
+  return
+
+tlb_input:
+'drag the bottom bar horizontally, or trigger the tapped widget
+  on tlbg goto tlb_input_0, tlb_input_1
+tlb_input_0:
+  if touch.py<tlbr then return
+  if tap then
+    tlbo=tlbx
+    tlbg=1
+    goto tlb_input_1
+  end if
+  return
+tlb_input_1:
+  if touch.tap then
+    tlbg=0
+    on tlb gosub none, serm_input, firm_input
+  else if not touch then
+    tlbg=0
+  else if touch.drag then
+    tlbx=clamp(tlbo+touch.px-touch.x,8,max(8,tlbw*8-shownw+16))
+  end if
+  return
+
+tlb_hit:
+'(out) wid widget id under the finger or -1
+'restore the bottom bar widget data before
+  read l
+  x=(int(touch.x)+tlbx)\8 :y=(int(touch.y)-tlbr+4)\8
+  while l>0
+    inc wid :dec l
+    read x1,y1,x2,y2
+    if touch.y>=tlbr then
+      'fix y position when bottom is shorten
+      if tlbr1>=0 and y1>=tlby1 then
+        dec y1 :dec y2
+      end if
+      if x>=x1 and x<=x2 and y>=y1 and y<=y2 then return
+    end if
+  wend
+  wid=-1
+  trace "no widget at",x,y
+  return
+
+serm_data:
+  data 3
+  data 11,1,16,3 :'wid=0 copy
+  data 18,1,23,3 :'wid=1 paste
+  data 18,5,23,7 :'wid=2 file
+
+serm_copy: 'wid=0
+  call sndcopy
+  message "sound copied"
+  return
+  'goto serm_repaint
+
+serm_paste: 'wid=1
+  call sndpaste
+  message "sound pasted"
+  return
+
+serm_file: 'wid=2
+  oldfrz=frz :oldcnv=cnv :oldflt=flt :oldtlb=tlb
+  oldlife=fedlife
+  frz=0 :frzed=-1
+  cnv=2 :cnved=-1
+  flt=0 :flted=-1
+  tlb=2 :tlbed=-1
+  return
+
+serm_repaint:
+  'restore serm_data :call repaintwidget(1,0,1,clipv)
+  return
+
+
+
+'''FIRM
+
+firm_redraw:
+trace"=firm_redraw"
+  bg 0
+  attr 0
+  bg fill 0,0 to 31,31 char 64
+  bg source rom(3)
+  bg copy 0,37,29,3 to 0,1
+  tlbh=5
+  tlbw=26
+  tlby1=-99
+  return
+
+firm_input:
+'trigger the tapped widget
+  wid=-1
+  restore firm_data
+  gosub tlb_hit
+  if wid>=0 then
+    on wid goto firm_new, firm_load, firm_save, firm_back
+  end if
+  return
+
+firm_data:
+  data 4
+  data 2,1,6,3 :'wid=0 new
+  data 8,1,13,3 :'wid=1 load
+  data 14,1,19,3 :'wid=2 save
+  data 21,1,26,3 :'wid=3 back
+
+firm_new: 'wid=0
+  'only the sounds, the loaded patterns and tracks are kept
+  fill wramstart,128
+  message "new sounds"
+  goto firm_leave
+
+firm_load: 'wid=1
+  err=0
+  call sndload(fedlife,err)
+  if err=1 then
+    message "empty file"
+    return
+  end if
+  if err then return
+  message "file #"+hex$(fedlife)+" loaded"
+  goto firm_leave
+
+firm_save: 'wid=2
+  n$=file$(fedlife)
+  if n$="" then n$="SOUNDS"
+  save fedlife,n$,wramstart,sndz
+  message "file #"+hex$(fedlife)+" saved"
+  goto firm_leave
+
+firm_back: 'wid=3
+  fedlife=oldlife
+
+firm_leave:
+  frz=oldfrz :frzed=-1
+  cnv=oldcnv :cnved=-1
+  flt=oldflt :flted=-1
+  tlb=oldtlb :tlbed=-1
+  return
+
+
+
+'''FILED
+
+fed_redraw:
+trace"=fed_redraw"
+  font 0
+  bg 3
+  attr 0
+  bg fill 32,0 to 63,63 char 64
+  fedw=min(shownw\8,32)
+  fedr=32+fedw-2
+  for f=0 to 15
+    y=f*4
+    attr 0
+    cell 33,y,67
+    bg fill 34,y to fedr-1,y char 66
+    bg fill 33,y+1 to 33,y+2 char 65
+    bg fill 34,y+1 to fedr-1,y+2 char 69
+    text 35,y+1,"#"+hex$(f)
+    number 38,y+1,fsize(f),5
+    text 43,y+1,"B"
+    call textover(35,y+2,left$(file$(f),fedw-5))
+    attr %1000
+    cell fedr,y,67
+    bg fill fedr,y+1 to fedr,y+2 char 65
+    attr %10000
+    cell 33,y+3,67
+    bg fill 34,y+3 to fedr-1,y+3 char 66
+    attr %11000
+    cell fedr,y+3,67
+    if f=fedlife then bg tint 33,y to fedr,y+3 pal 1
+  next f
+  return
+
+fed_input:
+  on fedg goto fed_input_0, fed_input_1
+fed_input_0:
+  if touch.py>=tlbr-8 then return
+  if tap then
+    fedo=fedscroll
+    fedg=1
+    goto fed_input_1
+  end if
+  return
+fed_input_1:
+  if touch.tap then
+    fedg=0
+    v=int(touch.y)+fedscroll
+    if v>=0 and touch.y<tlbr-8 then
+      bg 3
+      y=fedlife*4
+      bg tint 33,y to fedr,y+3 pal 0
+      fedlife=v\32
+      y=fedlife*4
+      bg tint 33,y to fedr,y+3 pal 1
+    end if
+  else if not touch then
+    fedg=0
+  else if touch.drag then
+    fedscroll=clamp(fedo+touch.py-touch.y,-8,max(-8,520-tlbr))
+  end if
+  return
+
+
+#1:MAIN PALETTES
+00030E05000301301405131100050607
+002E013B090302000001010200030507
+
+#2:MAIN CHARACTERS
+00000000000000000000000000000000
+FFFFFFFFFFFFFFFFFFE7E7E7E7FFE7FF
+FFFFFFFFFFFFFFFFFF9393DBFFFFFFFF
+FFFFFFFFFFFFFFFFFFDB81DBDB81DBFF
+FFFFFFFFFFFFFFFFFFF7C1C7F1C1F7FF
+FFFFFFFFFFFFFFFFFF9D9BF7EFD9B9FF
+FFFFFFFFFFFFFFFFFFE3CBC7919BC5FF
+FFFFFFFFFFFFFFFFFFE7E7CFFFFFFFFF
+FFFFFFFFFFFFFFFFFFF3E7CFCFE7F3FF
+FFFFFFFFFFFFFFFFFFCFE7F3F3E7CFFF
+FFFFFFFFFFFFFFFFFFFFDBE781E7DBFF
+FFFFFFFFFFFFFFFFFFFFE7E781E7E7FF
+FFFFFFFFFFFFFFFFFFFFFFFFE7E7CFFF
+FFFFFFFFFFFFFFFFFFFFFFFF81FFFFFF
+FFFFFFFFFFFFFFFFFFFFFFFFFFE7E7FF
+FFFFFFFFFFFFFFFFFFF9F3E7CF9FBFFF
+FFFFFFFFFFFFFFFFFFC399918999C3FF
+FFFFFFFFFFFFFFFFFFE7C7E7E7E781FF
+FFFFFFFFFFFFFFFFFFC399F3E7CF81FF
+FFFFFFFFFFFFFFFFFFC399F3F999C3FF
+FFFFFFFFFFFFFFFFFF999981F9F9F9FF
+FFFFFFFFFFFFFFFFFF819F83F9F983FF
+FFFFFFFFFFFFFFFFFFE3CF839999C3FF
+FFFFFFFFFFFFFFFFFF81F9F3E7CFCFFF
+FFFFFFFFFFFFFFFFFFC399C39999C3FF
+FFFFFFFFFFFFFFFFFFC399C1F999C3FF
+FFFFFFFFFFFFFFFFFFFFFFE7FFE7FFFF
+FFFFFFFFFFFFFFFFFFFFFFE7FFE7CFFF
+FFFFFFFFFFFFFFFFFFFFF3E7CFE7F3FF
+FFFFFFFFFFFFFFFFFFFFFF81FF81FFFF
+FFFFFFFFFFFFFFFFFFFFCFE7F3E7CFFF
+FFFFFFFFFFFFFFFFFFC399F3E7FFE7FF
+FFFFFFFFFFFFFFFFFFC39991919FC3FF
+FFFFFFFFFFFFFFFFFFE7C399819999FF
+FFFFFFFFFFFFFFFFFF839983999983FF
+FFFFFFFFFFFFFFFFFFC3999F9F99C3FF
+FFFFFFFFFFFFFFFFFF879399999387FF
+FFFFFFFFFFFFFFFFFF819F879F9F81FF
+FFFFFFFFFFFFFFFFFF819F879F9F9FFF
+FFFFFFFFFFFFFFFFFFC39F919999C3FF
+FFFFFFFFFFFFFFFFFF999981999999FF
+FFFFFFFFFFFFFFFFFFC3E7E7E7E7C3FF
+FFFFFFFFFFFFFFFFFFE1F9F9F999C3FF
+FFFFFFFFFFFFFFFFFF999387879399FF
+FFFFFFFFFFFFFFFFFF9F9F9F9F9F81FF
+FFFFFFFFFFFFFFFFFFBD9981819999FF
+FFFFFFFFFFFFFFFFFF998981919999FF
+FFFFFFFFFFFFFFFFFFC399999999C3FF
+FFFFFFFFFFFFFFFFFF8399839F9F9FFF
+FFFFFFFFFFFFFFFFFFC399999593C1FF
+FFFFFFFFFFFFFFFFFF839983879399FF
+FFFFFFFFFFFFFFFFFFC19FC3F9F983FF
+FFFFFFFFFFFFFFFFFF81E7E7E7E7E7FF
+FFFFFFFFFFFFFFFFFF9999999999C3FF
+FFFFFFFFFFFFFFFFFF99999999C3E7FF
+FFFFFFFFFFFFFFFFFF9999818199BDFF
+FFFFFFFFFFFFFFFFFF99C3E7C39999FF
+FFFFFFFFFFFFFFFFFF9999C3E7E7E7FF
+FFFFFFFFFFFFFFFFFF81F3E7CF9F81FF
+FFFFFFFFFFFFFFFFFFC3CFCFCFCFC3FF
+FFFFFFFFFFFFFFFFFF9FCFE7F3F9FDFF
+FFFFFFFFFFFFFFFFFFC3F3F3F3F3C3FF
+FFFFFFFFFFFFFFFFFFE7C399FFFFFFFF
+FFFFFFFFFFFFFFFFFFFFFFFFFFFF81FF
+FFFFFFFFFFFFFFFF0000000000000000
+FFFFFFFFFFFFFFFF3F3F3F3F3F3F3F3F
+FFFFFFFFFFFFFFFF0000FFFFFFFFFFFF
+FFFFFFFFFFFFFFFF0000071F1F3F3F3F
+FFFFFFFFFFFFFFFF0000FFFF0000FFFF
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+80808080808080807F7F7F7F7F7F7F7F
+808080808080C0FF7F7F7F7F7F7F3F00
+7F7F7F7F7F7F7F7FFFFFFFFFFFFFFFFF
+7F7F7F7F7F7F3F01FFFFFFFFFFFFFFFE
+FFF0C0C0808080800000061810202000
+FF000000000000000000000000000000
+80808080808080800000000000000000
+FFF0C0C0808080800000000000000000
+FFFF01010101FFFFFFFFFFFFFFFFFFFF
+FFFF00000000FFFFFFFFFFFFFFFFFFFF
+003C426666423C00007EE7E7E7E77E00
+000818181818080000183C3C3C3C1800
+003C420C30403E00007EC71E78E27F00
+003C420C06423C00007EC70E07C77E00
+00206064443E04000060E4E6E67F0600
+003E403C02423C00007FE07E07C77E00
+003C406C62423C00007EE0FEE7E77E00
+007C020E1C18080000FE470F1C181800
+003C423C42423C00007EE77EE7E77E00
+003C423606423C00007EE77F07C77E00
+808182848890A0C0000103060C183060
+804020100804020180C06030180C0703
+C04142448890A0C0C0C1C3C6CCD8F0E0
+C14143458991A1C1C0C0C2C6CCD8F0E0
+808080808080FF800000000000007F00
+807F00000000008080FF808080808080
+817F01010101018180FE808080808080
+006864646E62620000FEE6E6FFE3E300
+006C626C62626E0000FEE3FEE3E3FF00
+002C626060626C00007EE3E0E0E3FE00
+006C666262666C0000FEE7E3E3E7FE00
+006E606C60606E0000FFE2FCE0E2FF00
+006E606C6060600000FFE2FCE0E0E000
+988081E0808086801810056544040600
+06008000180001600604850159514160
+07010161190181010604046058008000
+80C0A090908884834060201010080C07
+0304081010204080070C0810102060C0
+8141211111090503C060201010080E06
+FFFFFFFFFFFFFFFF3333333333333333
+FFFFFFFFFFFFFFFF0000FFFF0000FFFF
+FFFFFFFFFFFFFFFF0000071F1C383133
+
+#3:MAIN BG
+00001D5046054805480D4805480D460D
+46054805480D4805480D4805480D460D
+40004000400040004000400040004000
+40004000400040004000400040004605
+4805480D4805480D460D46054805480D
+4805480D4805480D460D400040004000
+40004000400040004000400040004000
+400040004000400046054905490D4905
+490D460D46054905490D4905490D4905
+490D460D400040004000400040004000
+40004000400040004000400040004000
+40004605460D4605460D4605460D4605
+460D4605460D4605460D4605460D4000
+40004000400040004000400040004000
+4000400040004000400040004605460D
+4605460D4605460D4605460D4605460D
+4605460D4605460D4000400040004000
+40004000400040004000400040004000
+4000400040004705470D4705470D4705
+470D4705470D4705470D4705470D4705
+470D4000400040004000400040004000
+40004000400040004000400040004000
+40004000430042004200420042004200
+42004308400043004200420042004200
+43084000430042004200420042004308
+40104010401040004000400040004100
+2300350034002F002600260041084000
+410023102F1030003900410840004100
+30002100330034004108401040104010
+40004000400040004310421042104210
+42104210421043184000431042104210
+42104210431840004310421042104210
+42104318401040104010400040004000
+40004300420042004200420042004200
+42004200420042004200420042004308
+40004300420042004200420043084000
+40004000400040004000400041003300
+2E002400450045003400320021004500
+45002D00350033004108400041002600
+29002C00250041084000400040004000
+40004000400043104210421042104210
+42104210421042104210421042104210
+42104318400043104210421042104210
+43184000400040004000400040004000
+43004200420042004200430840004300
+42004200420042004200430840004300
+42004308400043004200420042004200
+43084000400040004000410030002C00
+21003900410840004100320025002300
+451010004108400041003A0041084000
+410035002E0024002F00410840004000
+40004000431042104210421042104318
+40004310421042104210421042104318
+40004310421043184000431042104210
+42104210431840004000450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+450045004F004E003700210036002500
+26002F0032002D004E084F004F004F00
+4F004F004F004F004F004F004F004F00
+4F004F004F004F004F004F004F004500
+4A024B024D0A45004500450045004500
+45004A024B024D0A4500450045004500
+450045004A024B024D0A450045004500
+450045004500450045004C0200024C0A
+3300280021003000250045004C020002
+4C0A21002C0034002500320045004C02
+00024C0A2C0025002E00270034002800
+450045004D124B124D1A450045004500
+4500450045004D124B124D1A45004500
+45004500450045004D124B124D1A4500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+4500450045004F004E0025002E003600
+25002C002F00300025004E084F004F00
+4F004F004F004F004F004F004F004F00
+4F004F004F004F004F004F004F004F00
+45004A024B024D0A4500450045004500
+4500450045004500450045004A024B02
+4D0A4500450045004500450045004500
+4500450045004500450045004C020002
+4C0A210034003400210023002B004500
+4500450045004C0200024C0A24002500
+23002100390045004500450045004500
+4500450045004D124B124D1A45004500
+4500450045004A024B024D0A45004500
+4D124B124D1A4500450045004A024B02
+4D0A4500450045004500450045004500
+4500320025002C002500210033002500
+4C0200024C0A45003300350033003400
+210029002E004C0200024C0A45004500
+45004500450045004500450045004500
+450045004500450045004D124B124D1A
+45004500450045004500450045004500
+4D124B124D1A45004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+4500450045004500450045004F004E00
+2C0026002F004E084F004F004F004F00
+4F004F004F004F004F004F004F004F00
+4F004F004F004F004F004F004F004F00
+4F004F004F0045004500450045004500
+45004A024B024D0A4500450045004500
+450045004A024B024D0A450045004500
+45004500450045004500450045004500
+4500330028002100300025004C020002
+4C0A4500450032002100340025004C02
+00024C0A450045004500450045004500
+4500450045004500450045004A024B02
+4D0A450045004D124B124D1A45004A02
+4B024D0A450045004D124B124D1A4500
+45004A024B024D0A4500450045004500
+4500450045004C0200024C0A26003200
+25003100450045004C0200024C0A3600
+2F002C0035002D00250045004C020002
+4C0A21002C0034002500320045004500
+4D124B124D1A4500450045004A024B02
+4D0A4D124B124D1A45004A024B024D0A
+4500450045004D124B124D1A45004500
+4A024B024D0A4500450029002E003600
+2500320034004C0200024C0A45002500
+2E0036004C0200024C0A450034003200
+290027002700250032004C0200024C0A
+45004500450045004500450045004500
+4D124B124D1A45004500450045004D12
+4B124D1A450045004500450045004500
+450045004D124B124D1A450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450040004000430042004200
+42004308400043004200420042004200
+43084300420042004200420043084000
+6F006E006E006E006E006F0840004000
+4000400041002E002500370041084000
+41002C002F1021002400410841003300
+210036002500410840006D0022002100
+23002B006D0840004000400040004310
+42104210421043184000431042104210
+42104210431843104210421042104210
+431840006F106E106E106E106E106F18
+40004000450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500450045004500
+45004500450045004500000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000
+
+#4:SHAPE BACKGROUND
+000003086A026B026C025A025B025A1A
+5E025F0260126702680269025A025B02
+5A1A5A025C025D025E025F0260126702
+68026902
+
+#13:DEFAULT SOUNDS
+070091350000000015008235104E0000
+2C007065103B4200750AF030150D6000
+36007050140B00000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
+00000000000000000000000000000000
