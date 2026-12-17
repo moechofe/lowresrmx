@@ -23,6 +23,7 @@ class ToolsMenuConfiguration: NSObject
 {
 	private let defaultPrograms = [
 		"GFX.245.rmx",
+		"SFX.36.rmx",
 	]
 
 	private(set) var programUrls: [URL]!
